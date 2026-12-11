@@ -1,5 +1,6 @@
 bin/
 build/
-results/
+results/figures/
+results/*.tar.gz
 *.b64
 __pycache__/

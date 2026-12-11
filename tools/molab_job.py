@@ -1,4 +1,4 @@
-import base64
+﻿import base64
 import io
 import json
 import os
@@ -13,7 +13,7 @@ from ws_client import WebSocket
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CREDENTIALS = os.path.join(os.path.expanduser("~"), ".molab", "credentials.json")
-EXCLUDED = {".git", "bin", "build", "results", ".openresearch", ".orx", ".opencode", "__pycache__"}
+EXCLUDED = {".git", "bin", "build", ".openresearch", ".orx", ".opencode", "__pycache__"}
 REMOTE_ROOT = "/tmp/tides"
 CHUNK = 1200
 
@@ -100,23 +100,35 @@ class Session:
 
 
 def main():
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--command", default="bash scripts/remote_run.sh")
+    parser.add_argument("--capture", default=None)
+    arguments = parser.parse_args()
     credentials = load_credentials()
     archive = build_archive()
     session = Session(credentials["url"])
+    transcript = []
     try:
         sys.stdout.write("upload %.1f KiB\n" % (len(archive) / 1024.0))
         sys.stdout.flush()
         session.upload(archive)
-        script = "bash %s/scripts/remote_run.sh" % REMOTE_ROOT
+        script = "cd %s && %s" % (REMOTE_ROOT, arguments.command)
         text, code = session.run(script, timeout=5400, echo=True)
+        transcript.append(text)
         sys.stdout.write("\nremote exit code %s\n" % code)
         sys.stdout.flush()
         if code != "0":
             return 1
     finally:
         session.socket.close()
+        if arguments.capture is not None:
+            with open(arguments.capture, "w", encoding="utf-8") as handle:
+                handle.write("".join(transcript))
     return 0
 
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
