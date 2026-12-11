@@ -1,0 +1,5 @@
+bin/
+build/
+results/
+*.b64
+__pycache__/
