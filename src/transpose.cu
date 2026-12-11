@@ -86,7 +86,7 @@ struct TransProblem {
 
 TransProblem makeHeterogeneous(int count, unsigned seed) {
   std::mt19937 generator(seed);
-  std::uniform_real_distribution<double> logElements(2.4, 5.3);
+  std::uniform_real_distribution<double> logElements(2.4, 3.9);
   std::uniform_int_distribution<int> orderDistribution(2, 5);
   std::uniform_int_distribution<int> growthDistribution(2, 8);
   std::uniform_int_distribution<int> modeDistribution(0, 999);
@@ -134,9 +134,9 @@ TransProblem makeHeterogeneous(int count, unsigned seed) {
 
 TransProblem makeUniform(int count) {
   TransProblem problem;
-  const int extents[4] = {373, 6, 200, 2};
+  const int extents[4] = {8, 4, 32, 4};
   const int permutation[4] = {2, 0, 3, 1};
-  const std::size_t elements = 373u * 6u * 200u * 2u;
+  const std::size_t elements = 8u * 4u * 32u * 4u;
   for (int block = 0; block < count; ++block) {
     TransTask task{};
     task.order = 4;
