@@ -63,10 +63,8 @@ constexpr int kThreads = 256;
 
 void dispatchGrouped(const double* in, double* out, const TransTask* deviceTasks,
                      const TransTask* hostTasks, int taskCount) {
-  for (int index = 0; index < taskCount; ++index) {
-    const int grid = std::min<long>((taskElements(hostTasks[index]) + kThreads - 1) / kThreads, 1024);
-    transposeKernel<<<grid, kThreads>>>(in, out, deviceTasks + index, 1, grid);
-  }
+  (void)hostTasks;
+  transposeKernel<<<taskCount, kThreads>>>(in, out, deviceTasks, taskCount, 1);
 }
 
 void dispatchPerBlock(const double* in, double* out, const TransTask* deviceTasks,
