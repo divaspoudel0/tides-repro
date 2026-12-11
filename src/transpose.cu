@@ -10,29 +10,32 @@ namespace tides {
 namespace {
 
 constexpr int kMaxOrder = 6;
-constexpr int kThreads = 256;
 
-__host__ __device__ long taskElements(const TransTask& task) {
-  long product = 1;
-  for (int mode = 0; mode < task.order; ++mode) {
-    product *= task.ext[mode];
+__global__ void transposeKernel(const double* __restrict__ in, double* __restrict__ out,
+                                const TransTask* __restrict__ tasks, int taskCount, int ctasPerTask) {
+  const int taskIndex = blockIdx.x / ctasPerTask;
+  const int slot = blockIdx.x % ctasPerTask;
+  if (taskIndex >= taskCount) {
+    return;
   }
-  return product;
-}
-
-__device__ void transposeTask(const double* __restrict__ in, double* __restrict__ out,
-                              const TransTask& task, long start, long step) {
-  long destinationStrideByPosition[kMaxOrder];
+  const TransTask task = tasks[taskIndex];
   long running = 1;
+  for (int mode = task.order - 1; mode >= 0; --mode) {
+    running *= task.ext[mode];
+  }
+  const long total = running;
+  long destinationStride[kMaxOrder];
+  long destinationStrideByPosition[kMaxOrder];
+  running = 1;
   for (int position = task.order - 1; position >= 0; --position) {
     destinationStrideByPosition[position] = running;
     running *= task.ext[task.perm[position]];
   }
-  long destinationStride[kMaxOrder];
   for (int position = 0; position < task.order; ++position) {
     destinationStride[task.perm[position]] = destinationStrideByPosition[position];
   }
-  const long total = taskElements(task);
+  const long start = static_cast<long>(slot) * blockDim.x + threadIdx.x;
+  const long step = static_cast<long>(ctasPerTask) * blockDim.x;
   const double* source = in + task.offIn;
   double* destination = out + task.offOut;
   for (long index = start; index < total; index += step) {
@@ -48,45 +51,31 @@ __device__ void transposeTask(const double* __restrict__ in, double* __restrict_
   }
 }
 
-__global__ void taskTransposeKernel(const double* __restrict__ in, double* __restrict__ out,
-                                    const TransTask task) {
-  transposeTask(in, out, task, static_cast<long>(blockIdx.x) * blockDim.x + threadIdx.x, blockDim.x);
-}
-
-__device__ int findTask(const int* __restrict__ offsets, int taskCount, int cta) {
-  int low = 0;
-  int high = taskCount - 1;
-  while (low < high) {
-    const int middle = (low + high + 1) >> 1;
-    if (offsets[middle] <= cta) {
-      low = middle;
-    } else {
-      high = middle - 1;
-    }
+long taskElements(const TransTask& task) {
+  long product = 1;
+  for (int mode = 0; mode < task.order; ++mode) {
+    product *= task.ext[mode];
   }
-  return low;
+  return product;
 }
 
-__global__ void groupedTransposeKernel(const double* __restrict__ in, double* __restrict__ out,
-                                       const TransTask* __restrict__ tasks,
-                                       const int* __restrict__ offsets, int taskCount) {
-  const int taskIndex = findTask(offsets, taskCount, static_cast<int>(blockIdx.x));
-  const int slot = static_cast<int>(blockIdx.x) - offsets[taskIndex];
-  transposeTask(in, out, tasks[taskIndex], static_cast<long>(slot) * blockDim.x + threadIdx.x,
-                blockDim.x);
-}
+constexpr int kThreads = 256;
+constexpr int kTargetCtas = 4096;
+constexpr int kMaxCtasPerTask = 32;
 
 void dispatchGrouped(const double* in, double* out, const TransTask* deviceTasks,
-                     const int* deviceOffsets, int taskCount, int grid) {
-  groupedTransposeKernel<<<grid, kThreads>>>(in, out, deviceTasks, deviceOffsets, taskCount);
+                     const TransTask* hostTasks, int taskCount) {
+  (void)hostTasks;
+  const int ctasPerTask = std::max(1, std::min(kMaxCtasPerTask, kTargetCtas / std::max(1, taskCount)));
+  transposeKernel<<<taskCount * ctasPerTask, kThreads>>>(in, out, deviceTasks, taskCount,
+                                                        ctasPerTask);
 }
 
 void dispatchPerBlock(const double* in, double* out, const TransTask* deviceTasks,
                       const TransTask* hostTasks, int taskCount) {
   for (int index = 0; index < taskCount; ++index) {
-    const long elements = taskElements(hostTasks[index]);
-    const int grid = static_cast<int>((elements + kThreads - 1) / kThreads);
-    taskTransposeKernel<<<grid, kThreads>>>(in, out, hostTasks[index]);
+    const int grid = std::min<long>((taskElements(hostTasks[index]) + kThreads - 1) / kThreads, 1024);
+    transposeKernel<<<grid, kThreads>>>(in, out, deviceTasks + index, 1, grid);
   }
 }
 
@@ -163,15 +152,6 @@ TransProblem makeUniform(int count) {
   return problem;
 }
 
-std::vector<int> buildOffsets(const TransProblem& problem) {
-  std::vector<int> offsets(problem.tasks.size() + 1, 0);
-  for (std::size_t index = 0; index < problem.tasks.size(); ++index) {
-    const long elements = taskElements(problem.tasks[index]);
-    offsets[index + 1] = offsets[index] + static_cast<int>((elements + kThreads - 1) / kThreads);
-  }
-  return offsets;
-}
-
 double measureCase(const TransProblem& problem, bool grouped, int repetitions, double* bandwidthOut) {
   const std::size_t bytes = problem.elements * sizeof(double);
   double* deviceIn = nullptr;
@@ -180,19 +160,14 @@ double measureCase(const TransProblem& problem, bool grouped, int repetitions, d
   cudaMalloc(&deviceOut, bytes);
   cudaMemset(deviceIn, 0, bytes);
   cudaMemset(deviceOut, 0, bytes);
-  const int taskCount = static_cast<int>(problem.tasks.size());
   TransTask* deviceTasks = nullptr;
   cudaMalloc(&deviceTasks, problem.tasks.size() * sizeof(TransTask));
   cudaMemcpy(deviceTasks, problem.tasks.data(), problem.tasks.size() * sizeof(TransTask),
              cudaMemcpyHostToDevice);
-  const std::vector<int> offsets = buildOffsets(problem);
-  int* deviceOffsets = nullptr;
-  cudaMalloc(&deviceOffsets, offsets.size() * sizeof(int));
-  cudaMemcpy(deviceOffsets, offsets.data(), offsets.size() * sizeof(int), cudaMemcpyHostToDevice);
-  const int grid = offsets.back();
+  const int taskCount = static_cast<int>(problem.tasks.size());
   const auto body = [&]() {
     if (grouped) {
-      dispatchGrouped(deviceIn, deviceOut, deviceTasks, deviceOffsets, taskCount, grid);
+      dispatchGrouped(deviceIn, deviceOut, deviceTasks, problem.tasks.data(), taskCount);
     } else {
       dispatchPerBlock(deviceIn, deviceOut, deviceTasks, problem.tasks.data(), taskCount);
     }
@@ -204,7 +179,6 @@ double measureCase(const TransProblem& problem, bool grouped, int repetitions, d
   cudaFree(deviceIn);
   cudaFree(deviceOut);
   cudaFree(deviceTasks);
-  cudaFree(deviceOffsets);
   return milliseconds;
 }
 
